@@ -4,7 +4,8 @@ param(
         if ($_ -match '^[^\\/]+\.dll$') { return $true }
         throw 'Pass only the DLL filename (no path), including the .dll extension.'
     })]
-    [string]$DllFileName
+    [string]$DllFileName,
+    [string]$GameExecutable = 'arma3_x64.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,7 +69,7 @@ $allocatorLine = $null
 
 try {
     $gameProcess = Start-Process `
-        -FilePath (Join-Path $gameDir 'arma3_x64.exe') `
+        -FilePath (Join-Path $gameDir $GameExecutable) `
         -WorkingDirectory $gameDir `
         -ArgumentList @(
             '-noSplash',

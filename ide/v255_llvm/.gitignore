@@ -1,0 +1,5 @@
+*
+!.gitignore
+!mimalloc.sln
+!mimalloc.vcxproj
+!Directory.build.props
