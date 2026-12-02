@@ -25,7 +25,6 @@ typedef struct mi_os_mem_config_s {
   size_t  page_size;              // default to 4KiB
   size_t  large_page_size;        // 0 if not supported, usually 2MiB 
   size_t  alloc_granularity;      // smallest allocation size (usually 4KiB, on Windows 64KiB)
-  size_t  physical_memory_in_kib; // physical memory size in KiB
   size_t  virtual_address_bits;   // usually 48 or 56 bits on 64-bit systems. (used to determine secure randomization)
   bool    has_overcommit;         // can we reserve more memory than can be actually committed?
   bool    has_partial_free;       // can allocated blocks be freed partially? (true for mmap, false for VirtualAlloc)
@@ -60,8 +59,9 @@ int _mi_prim_commit(void* addr, size_t size, bool* is_zero);
 int _mi_prim_decommit(void* addr, size_t size, bool* needs_recommit);
 
 // Reset memory. The range keeps being accessible but the content might be reset to zero at any moment.
+// If `eager`, the memory should be released immediately (e.g. `MADV_DONTNEED` instead of `MADV_FREE`).
 // Returns error code or 0 on success.
-int _mi_prim_reset(void* addr, size_t size);
+int _mi_prim_reset(void* addr, size_t size, bool eager);
 
 // Reuse memory. This is called for memory that is already committed but
 // may have been reset (`_mi_prim_reset`) or decommitted (`_mi_prim_decommit`) where `needs_recommit` was false.
@@ -109,6 +109,10 @@ void _mi_prim_out_stderr( const char* msg );
 // Return 1 for success, 0 if not found,
 // and -1 on error (for example, if `getenv` cannot be called yet during preloading).
 int _mi_prim_getenv(const char* name, char* result, size_t result_size);
+
+// Running with elevated privileges (e.g. a setuid/setgid executable)?
+// In that case the environment is untrusted.
+bool _mi_prim_is_elevated(void);
 
 
 // Fill a buffer with strong randomness; return `false` on error or if
@@ -178,6 +182,9 @@ static inline void* mi_prim_tls_slot(size_t slot) mi_attr_noexcept {
     __asm__ volatile ("mv %0, tp" : "=r" (tcb));
     res = tcb[slot];
   #elif defined(__APPLE__) && defined(__POWERPC__) // ppc, issue #781
+    #if !MI_USE_PTHREADS
+    #error PowerPC TLS slots require MI_USE_PTHREADS
+    #endif
     MI_UNUSED(ofs);
     res = pthread_getspecific(slot);
   #endif
@@ -397,6 +404,10 @@ static inline mi_heap_t* mi_prim_get_default_heap(void) {
 
 #elif defined(MI_TLS_PTHREAD_SLOT_OFS)
 
+#if !MI_USE_PTHREADS
+#error MI_TLS_PTHREAD_SLOT_OFS requires MI_USE_PTHREADS
+#endif
+
 static inline mi_heap_t** mi_prim_tls_pthread_heap_slot(void) {
   pthread_t self = pthread_self();
   #if defined(__DragonFly__)
@@ -414,6 +425,10 @@ static inline mi_heap_t* mi_prim_get_default_heap(void) {
 }
 
 #elif defined(MI_TLS_PTHREAD)
+
+#if !MI_USE_PTHREADS
+#error MI_TLS_PTHREAD requires MI_USE_PTHREADS
+#endif
 
 extern mi_decl_hidden pthread_key_t _mi_heap_default_key;
 static inline mi_heap_t* mi_prim_get_default_heap(void) {

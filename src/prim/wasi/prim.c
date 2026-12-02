@@ -61,7 +61,7 @@ int _mi_prim_free(void* addr, size_t size ) {
   }
 #endif
 
-#if defined(MI_USE_PTHREADS)
+#if MI_USE_PTHREADS
 static pthread_mutex_t mi_heap_grow_mutex = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
@@ -69,11 +69,11 @@ static void* mi_prim_mem_grow(size_t size, size_t try_alignment) {
   void* p = NULL;
   if (try_alignment <= 1) {
     // `sbrk` is not thread safe in general so try to protect it (we could skip this on WASM but leave it in for now)
-    #if defined(MI_USE_PTHREADS)
+    #if MI_USE_PTHREADS
     pthread_mutex_lock(&mi_heap_grow_mutex);
     #endif
     p = mi_memory_grow(size);
-    #if defined(MI_USE_PTHREADS)
+    #if MI_USE_PTHREADS
     pthread_mutex_unlock(&mi_heap_grow_mutex);
     #endif
   }
@@ -83,7 +83,7 @@ static void* mi_prim_mem_grow(size_t size, size_t try_alignment) {
     // to allocate aligned use a lock to try to avoid thread interaction
     // between getting the current size and actual allocation
     // (also, `sbrk` is not thread safe in general)
-    #if defined(MI_USE_PTHREADS)
+    #if MI_USE_PTHREADS
     pthread_mutex_lock(&mi_heap_grow_mutex);
     #endif
     {
@@ -94,7 +94,7 @@ static void* mi_prim_mem_grow(size_t size, size_t try_alignment) {
         base = mi_memory_grow(alloc_size);
       }
     }
-    #if defined(MI_USE_PTHREADS)
+    #if MI_USE_PTHREADS
     pthread_mutex_unlock(&mi_heap_grow_mutex);
     #endif
     if (base != NULL) {
@@ -144,8 +144,8 @@ int _mi_prim_decommit(void* addr, size_t size, bool* needs_recommit) {
   return 0;
 }
 
-int _mi_prim_reset(void* addr, size_t size) {
-  MI_UNUSED(addr); MI_UNUSED(size);
+int _mi_prim_reset(void* addr, size_t size, bool eager) {
+  MI_UNUSED(addr); MI_UNUSED(size); MI_UNUSED(eager);
   return 0;
 }
 
@@ -261,6 +261,10 @@ int _mi_prim_getenv(const char* name, char* result, size_t result_size) {
   if (s == NULL || _mi_strnlen(s,result_size) >= result_size)  return 0; // not found
   _mi_strlcpy(result, s, result_size);
   return 1; // found
+}
+
+bool _mi_prim_is_elevated(void) {
+  return false;
 }
 
 

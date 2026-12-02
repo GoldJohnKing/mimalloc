@@ -26,6 +26,7 @@ we therefore test the API over various inputs. Please add more tests :-)
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include <errno.h>
 
 #ifdef __cplusplus
@@ -112,6 +113,11 @@ int main(void) {
   };
   CHECK_BODY("malloc-large") {   // see PR #544.
     void* p = mi_malloc(67108872);
+    mi_free(p);
+  };
+  CHECK_BODY("malloc-size") {
+    void* p = mi_malloc(42);
+    result = (mi_malloc_size(p) >= 42 && mi_malloc_usable_size(p) >= 42);
     mi_free(p);
   };
   
@@ -275,7 +281,12 @@ int main(void) {
   CHECK_BODY("malloc_aligned11") {
     mi_heap_t* heap = mi_heap_new();
     void* p = mi_heap_malloc_aligned(heap, 33554426, 8);
+    #if MI_HUGE_PAGE_ABANDON
+    result = !mi_heap_contains_block(heap, p);  // abandoned huge pages are not part of a heap
+    mi_free(p);
+    #else
     result = mi_heap_contains_block(heap, p);
+    #endif
     mi_heap_destroy(heap);
   }
   
@@ -332,8 +343,8 @@ int main(void) {
     size_t zalloc_size = MI_SMALL_SIZE_MAX / 2;
     uint8_t* p = (uint8_t*)mi_zalloc_aligned(zalloc_size, MI_MAX_ALIGN_SIZE * 2);
     result = mem_is_zero(p, zalloc_size);
+    p = (uint8_t*)mi_rezalloc_aligned(p, zalloc_size, 3*zalloc_size, MI_MAX_ALIGN_SIZE * 2);
     zalloc_size *= 3;
-    p = (uint8_t*)mi_rezalloc_aligned(p, zalloc_size, MI_MAX_ALIGN_SIZE * 2);
     result = result && mem_is_zero(p, zalloc_size);
     mi_free(p);
   };
@@ -345,10 +356,10 @@ int main(void) {
     assert(mem_is_zero(ptr,n));
     memset(ptr,123,n/2);
     
-    ptr = mi_rezalloc_aligned(ptr, n/2, alignment);
+    ptr = mi_rezalloc_aligned(ptr, n, n/2, alignment);
     assert(mem_has_vals((uint8_t*)ptr,n/2,123));
     
-    ptr = mi_rezalloc_aligned(ptr, n, alignment);
+    ptr = mi_rezalloc_aligned(ptr, n/2, n, alignment);
     assert(mem_has_vals((uint8_t*)ptr,n/2,123));
     result = mem_is_zero((uint8_t*)ptr + n/2, n/2);    
   }

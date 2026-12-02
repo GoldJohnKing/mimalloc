@@ -32,7 +32,6 @@ terms of the MIT license. A copy of the license can be found in the file
 #if defined(__linux__)
   #include <features.h>
   #include <sys/prctl.h>    // THP disable, PR_SET_VMA
-  #include <sys/sysinfo.h>  // sysinfo
   #if defined(__GLIBC__) && !defined(PR_SET_VMA)
   #include <linux/prctl.h>
   #endif
@@ -145,55 +144,12 @@ static bool unix_detect_overcommit(void) {
   return os_overcommit;
 }
 
-// try to detect the physical memory dynamically (if possible)
-static void unix_detect_physical_memory( size_t page_size, size_t* physical_memory_in_kib ) {
-  #if defined(CTL_HW) && (defined(HW_PHYSMEM64) || defined(HW_MEMSIZE))  // freeBSD, macOS
-    MI_UNUSED(page_size);
-    int64_t physical_memory = 0;
-    size_t length = sizeof(int64_t);
-    #if defined(HW_PHYSMEM64)
-    int mib[2] = { CTL_HW, HW_PHYSMEM64 };
-    #else
-    int mib[2] = { CTL_HW, HW_MEMSIZE };
-    #endif
-    const int err = sysctl(mib, 2, &physical_memory, &length, NULL, 0);
-    if (err==0 && physical_memory > 0) {
-      const int64_t phys_in_kib = physical_memory / MI_KiB;
-      if (phys_in_kib > 0 && (uint64_t)phys_in_kib <= SIZE_MAX) {
-        *physical_memory_in_kib = (size_t)phys_in_kib;
-      }
-    }
-  #elif defined(__linux__)
-    MI_UNUSED(page_size);
-    struct sysinfo info; _mi_memzero_var(info);
-    const int err = sysinfo(&info);
-    if (err==0 && info.mem_unit > 0 && info.totalram <= SIZE_MAX) {
-      if (info.mem_unit==MI_KiB) {
-        *physical_memory_in_kib = (size_t)info.totalram;
-      }
-      else {
-        size_t total = 0;
-        if (!mi_mul_overflow((size_t)info.totalram, (size_t)info.mem_unit, &total)) {
-          *physical_memory_in_kib = (total / MI_KiB);
-        }
-      }
-    }
-  #elif defined(_SC_PHYS_PAGES)  // do not use by default as it might cause allocation (by using `fopen` to parse /proc/meminfo) (issue #1100)
-    const long pphys = sysconf(_SC_PHYS_PAGES);
-    const size_t psize_in_kib = page_size / MI_KiB;
-    if (psize_in_kib > 0 && pphys > 0 && (unsigned long)pphys <= SIZE_MAX && (size_t)pphys <= (SIZE_MAX/psize_in_kib)) {
-      *physical_memory_in_kib = (size_t)pphys * psize_in_kib;
-    }
-  #endif
-}
-
 void _mi_prim_mem_init( mi_os_mem_config_t* config )
 {
   long psize = sysconf(_SC_PAGESIZE);
   if (psize > 0 && (unsigned long)psize < SIZE_MAX) {
     config->page_size = (size_t)psize;
     config->alloc_granularity = (size_t)psize;
-    unix_detect_physical_memory(config->page_size, &config->physical_memory_in_kib);
   }
   config->large_page_size = MI_UNIX_LARGE_PAGE_SIZE;
   config->has_overcommit = unix_detect_overcommit();
@@ -497,7 +453,8 @@ int _mi_prim_decommit(void* start, size_t size, bool* needs_recommit) {
   return err;
 }
 
-int _mi_prim_reset(void* start, size_t size) {
+int _mi_prim_reset(void* start, size_t size, bool eager) {
+  MI_UNUSED(eager);
   int err = 0;
 
   // on macOS can use MADV_FREE_REUSABLE (but we disable this for now as it seems slower)
@@ -511,9 +468,9 @@ int _mi_prim_reset(void* start, size_t size) {
   // Otherwise, we try to use `MADV_FREE` as that is the fastest. A drawback though is that it
   // will not reduce the `rss` stats in tools like `top` even though the memory is available
   // to other processes. With the default `MIMALLOC_PURGE_DECOMMITS=1` we ensure that by
-  // default `MADV_DONTNEED` is used though.
+  // default `MADV_DONTNEED` is used though. If `eager`, we use `MADV_DONTNEED` directly.
   static _Atomic(size_t) advice = MI_ATOMIC_VAR_INIT(MADV_FREE);
-  int oadvice = (int)mi_atomic_load_relaxed(&advice);
+  int oadvice = (eager ? MADV_DONTNEED : (int)mi_atomic_load_relaxed(&advice));
   while ((err = unix_madvise(start, size, oadvice)) != 0 && err == EAGAIN) { /* try again */ };
   if (err == EINVAL && oadvice == MADV_FREE) {
     // if MADV_FREE is not supported, fall back to MADV_DONTNEED from now on
@@ -803,8 +760,13 @@ void _mi_prim_out_stderr( const char* msg ) {
 #if !defined(MI_USE_ENVIRON) || (MI_USE_ENVIRON!=0)
 // On Posix systemsr use `environ` to access environment variables
 // even before the C runtime is initialized.
-#if defined(__APPLE__) && defined(__has_include) && __has_include(<crt_externs.h>)
+#if defined(__APPLE__) && defined(__has_include)
+#if __has_include(<crt_externs.h>)
 #include <crt_externs.h>
+#define MI_UNIX_HAS_CRT_EXTERNS_H  1
+#endif
+#endif
+#if MI_UNIX_HAS_CRT_EXTERNS_H
 static char** mi_get_environ(void) {
   return (*_NSGetEnviron());
 }
@@ -852,6 +814,27 @@ int _mi_prim_getenv(const char* name, char* result, size_t result_size) {
   return 1;  // success  
 }
 #endif  // !MI_USE_ENVIRON
+
+#if defined(__linux__) && defined(__has_include) && (!defined(__ANDROID__) || __ANDROID_API__ >= 18)
+#if __has_include(<sys/auxv.h>)
+#include <sys/auxv.h> // getauxval, AT_SECURE
+#if defined(AT_SECURE)
+#define MI_HAS_AT_SECURE  1
+#endif
+#endif
+#endif
+
+bool _mi_prim_is_elevated(void) {
+  #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+  return (issetugid() != 0);
+  #else
+  #if MI_HAS_AT_SECURE
+  // also covers file capabilities and LSM transitions where the uid/gid do not change
+  if (getauxval(AT_SECURE) != 0) return true;
+  #endif
+  return (getuid() != geteuid() || getgid() != getegid());
+  #endif
+}
 
 
 //----------------------------------------------------------------
@@ -937,7 +920,7 @@ bool _mi_prim_random_buf(void* buf, size_t buf_len) {
 // Thread init/done
 //----------------------------------------------------------------
 
-#if defined(MI_USE_PTHREADS)
+#if MI_USE_PTHREADS
 
 // use pthread local storage keys to detect thread ending
 // (and used with MI_TLS_PTHREADS for the default heap)

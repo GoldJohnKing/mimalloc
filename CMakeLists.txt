@@ -15,6 +15,11 @@ option(MI_GUARDED           "Build with guard pages behind certain object alloca
 set(MI_USE_CXX "DEFAULT" CACHE STRING "Use the C++ compiler to compile the library (instead of the C compiler)")
 set_property(CACHE MI_USE_CXX PROPERTY STRINGS "OFF" "ON" "DEFAULT")
 
+set(MI_SECURE_ENV "DEFAULT" CACHE STRING "Restrict environment options to show_stats, verbose, show_errors, and allow_thp (DEFAULT enables this with MI_SECURE)")
+set_property(CACHE MI_SECURE_ENV PROPERTY STRINGS "OFF" "ON" "DEFAULT")
+
+set(MI_ENV_PREFIX "" CACHE STRING "Read environment options as <MI_ENV_PREFIX>_MIMALLOC_<option> instead of MIMALLOC_<option> (to isolate multiple mimalloc instances)")
+
 option(MI_OPT_ARCH          "Only for optimized builds: turn on architecture specific optimizations (for arm64: '-march=armv8.1-a' (2016))" OFF)
 option(MI_SEE_ASM           "Generate assembly files" OFF)
 option(MI_OSX_INTERPOSE     "Use interpose to override standard malloc on macOS" ON)
@@ -61,6 +66,7 @@ option(MI_USE_LIBATOMIC     "Explicitly link with -latomic (on older systems) (d
 
 include(CheckLinkerFlag)    # requires cmake 3.18
 include(CheckIncludeFiles)
+include(CheckCSourceRuns)
 include(GNUInstallDirs)
 include("cmake/mimalloc-config-version.cmake")
 
@@ -150,7 +156,7 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|armv[89].?|ARM64)$" OR CM
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|armv[34567].?|ARM)$")
   set(MI_ARCH "arm32")
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(riscv|riscv32|riscv64)$")
-  if(CMAKE_SIZEOF_VOID_P==4)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     set(MI_ARCH "riscv32")
   else()
     set(MI_ARCH "riscv64")
@@ -245,6 +251,21 @@ elseif(MI_SECURE)
   list(APPEND mi_defines MI_SECURE=4)
 endif()
 
+if(MI_SECURE_ENV STREQUAL "ON")
+  list(APPEND mi_defines MI_SECURE_ENV=1)
+elseif(MI_SECURE_ENV STREQUAL "OFF")
+  list(APPEND mi_defines MI_SECURE_ENV=0)
+endif()
+
+if(NOT MI_ENV_PREFIX STREQUAL "")
+  string(LENGTH "${MI_ENV_PREFIX}" mi_env_prefix_len)
+  if(NOT MI_ENV_PREFIX MATCHES "^[A-Za-z][A-Za-z0-9_]*$" OR mi_env_prefix_len GREATER 16)
+    message(FATAL_ERROR "MI_ENV_PREFIX must be an identifier of at most 16 characters (found \"${MI_ENV_PREFIX}\")")
+  endif()
+  message(STATUS "Environment options use the ${MI_ENV_PREFIX}_MIMALLOC_ prefix (MI_ENV_PREFIX=${MI_ENV_PREFIX})")
+  list(APPEND mi_defines "MI_ENV_PREFIX=\"${MI_ENV_PREFIX}\"")
+endif()
+
 if(MI_TRACK_VALGRIND)
   CHECK_INCLUDE_FILES("valgrind/valgrind.h;valgrind/memcheck.h" MI_HAS_VALGRINDH)
   if (NOT MI_HAS_VALGRINDH)
@@ -336,9 +357,9 @@ elseif(CMAKE_BUILD_TYPE MATCHES "Debug")
   list(APPEND mi_defines MI_DEBUG=2)   # invariant checking (mi_assert and mi_assert_internal)
 endif()
 
-if(MI_DEBUG AND !MI_GUARDED)
+if(MI_DEBUG AND NOT MI_GUARDED)
   message(STATUS "Enable MI_GUARDED (since MI_DEBUG=ON)")
-  set(MI_GUARDED=ON)
+  set(MI_GUARDED ON)
 endif()
 if(MI_GUARDED)
   message(STATUS "Compile guard pages behind certain object allocations (MI_GUARDED=ON)")
@@ -523,6 +544,15 @@ endif()
 if(MI_OPT_ARCH_FLAGS)
   list(APPEND mi_cflags ${MI_OPT_ARCH_FLAGS})
   message(STATUS "Architecture specific optimization is enabled (with ${MI_OPT_ARCH_FLAGS}) (MI_OPT_ARCH=ON)")
+endif()
+
+function(check_big_endian outvar)
+  check_c_source_runs("int main(void) { const unsigned int n = 1; return *(const unsigned char*)&n; }" ${outvar})
+endfunction()
+
+check_big_endian(MI_BIG_ENDIAN)
+if(MI_BIG_ENDIAN)
+  list(APPEND mi_defines MI_BIG_ENDIAN=1)
 endif()
 
 # extra needed libraries
@@ -763,10 +793,20 @@ foreach(item IN LISTS mi_libraries)
 endforeach()
 
 include("cmake/JoinPaths.cmake")
-join_paths(mi_pc_includedir "\${prefix}" "${CMAKE_INSTALL_INCLUDEDIR}")
-join_paths(mi_pc_libdir "\${prefix}" "${CMAKE_INSTALL_LIBDIR}")
+join_paths(mi_pc_includedir "\${prefix}" "${mi_install_incdir}")
+if(MI_BUILD_SHARED)
+  join_paths(mi_pc_libdir "\${prefix}" "${CMAKE_INSTALL_LIBDIR}")
+else()
+  join_paths(mi_pc_libdir "\${prefix}" "${mi_install_objdir}")   # static library only
+endif()
 
-configure_file(mimalloc.pc.in mimalloc.pc @ONLY)
+# the prefix is substituted again at install time to honor `cmake --install --prefix` (issue #359)
+set(mi_pc_prefix "@mi_pc_install_prefix@")
+configure_file(mimalloc.pc.in mimalloc-pc.in @ONLY)
+set(mi_pc_install_prefix "${CMAKE_INSTALL_PREFIX}")
+configure_file("${CMAKE_CURRENT_BINARY_DIR}/mimalloc-pc.in" mimalloc.pc @ONLY)
+install(CODE "get_filename_component(mi_pc_install_prefix \"\${CMAKE_INSTALL_PREFIX}\" ABSOLUTE)
+              configure_file(\"${CMAKE_CURRENT_BINARY_DIR}/mimalloc-pc.in\" \"${CMAKE_CURRENT_BINARY_DIR}/mimalloc.pc\" @ONLY)")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mimalloc.pc"
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig/")
 

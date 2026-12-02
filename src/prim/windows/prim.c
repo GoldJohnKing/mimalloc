@@ -14,7 +14,9 @@ terms of the MIT license. A copy of the license can be found in the file
 #include <stdlib.h>  // atexit
 
 // xbox has no console IO and cannot use LoadLibrary or GetModuleHandle
-#if !defined(WINAPI_FAMILY_PARTITION) || WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_SYSTEM)
+#if !defined(WINAPI_FAMILY_PARTITION)
+#define MI_WIN_DESKTOP  1
+#elif WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_SYSTEM)
 #define MI_WIN_DESKTOP  1
 #endif
 
@@ -74,9 +76,6 @@ static PGetNumaHighestNodeNumber    pGetNumaHighestNodeNumber = NULL;
 // Not available on xbox
 typedef SIZE_T(__stdcall* PGetLargePageMinimum)(VOID);
 static PGetLargePageMinimum pGetLargePageMinimum = NULL;
-
-// Available after Windows XP
-typedef BOOL (__stdcall *PGetPhysicallyInstalledSystemMemory)( PULONGLONG TotalMemoryInKilobytes );
 
 // Load a library
 static HMODULE mi_win_loadlibrary(const TCHAR* library) {
@@ -203,16 +202,6 @@ void _mi_prim_mem_init( mi_os_mem_config_t* config )
     pGetNumaNodeProcessorMask = (PGetNumaNodeProcessorMask)(void (*)(void))GetProcAddress(hDll, "GetNumaNodeProcessorMask");
     pGetNumaHighestNodeNumber = (PGetNumaHighestNodeNumber)(void (*)(void))GetProcAddress(hDll, "GetNumaHighestNodeNumber");
     pGetLargePageMinimum = (PGetLargePageMinimum)(void (*)(void))GetProcAddress(hDll, "GetLargePageMinimum");
-    // Get physical memory (not available on XP, so check dynamically)
-    PGetPhysicallyInstalledSystemMemory pGetPhysicallyInstalledSystemMemory = (PGetPhysicallyInstalledSystemMemory)(void (*)(void))GetProcAddress(hDll,"GetPhysicallyInstalledSystemMemory");
-    if (pGetPhysicallyInstalledSystemMemory != NULL) {
-      ULONGLONG memInKiB = 0;
-      if ((*pGetPhysicallyInstalledSystemMemory)(&memInKiB)) {
-        if (memInKiB > 0 && memInKiB <= SIZE_MAX) {
-          config->physical_memory_in_kib = (size_t)memInKiB;
-        }
-      }
-    }
     mi_win_freelibrary(hDll, hDllFree);
   }
   // Enable large/huge OS page support?
@@ -397,14 +386,12 @@ int _mi_prim_decommit(void* addr, size_t size, bool* needs_recommit) {
   return (ok ? 0 : (int)GetLastError());
 }
 
-int _mi_prim_reset(void* addr, size_t size) {
+int _mi_prim_reset(void* addr, size_t size, bool eager) {
   void* p = VirtualAlloc(addr, size, MEM_RESET, PAGE_READWRITE);
   mi_assert_internal(p == addr);
-  #if 0
-  if (p != NULL) {
-    VirtualUnlock(addr,size); // VirtualUnlock after MEM_RESET removes the memory directly from the working set
+  if (p != NULL && eager) {
+    VirtualUnlock(addr, size);  // removes the reset pages from the working set
   }
-  #endif
   return (p != NULL ? 0 : (int)GetLastError());
 }
 
@@ -619,10 +606,6 @@ void _mi_prim_out_stderr( const char* msg )
     if (hcon == INVALID_HANDLE_VALUE) {
       hcon = GetStdHandle(STD_ERROR_HANDLE);   // returns NULL if no stderr is available
       #if MI_WIN_DESKTOP
-      if (hcon==NULL) {
-        AttachConsole(ATTACH_PARENT_PROCESS);  // if started from a parent console, try to attach to that
-        hcon = GetStdHandle(STD_ERROR_HANDLE);
-      }
       CONSOLE_SCREEN_BUFFER_INFO sbi;
       hconIsConsole = ((hcon != NULL && hcon != INVALID_HANDLE_VALUE) && GetConsoleScreenBufferInfo(hcon, &sbi));
       #endif
@@ -642,6 +625,13 @@ void _mi_prim_out_stderr( const char* msg )
           WriteFile(hcon, msg, (DWORD)len, &written, NULL);
         }
       }
+      #if MI_WIN_DESKTOP
+      else if (hcon == NULL) {
+        // no stderr handle: this is usually a GUI or detached process. Send the
+        // output to the debugger instead (see issue #1354 and #1429)
+        OutputDebugStringA(msg);
+      }
+      #endif
       // don't fall back to fputs or _cputs as the crt can have it locked
     }
   }
@@ -660,6 +650,10 @@ int _mi_prim_getenv(const char* name, char* result, size_t result_size) {
   result[0] = 0;
   const size_t len = GetEnvironmentVariableA(name, result, (DWORD)result_size);
   return (len < result_size ? (len > 0 ? 1 /* success */ : 0 /* not found */) : -1 /* error */);
+}
+
+bool _mi_prim_is_elevated(void) {
+  return false;  // no direct setuid/setgid equivalent; a UAC elevation does not inherit the parent's environment
 }
 
 

@@ -24,19 +24,10 @@ terms of the MIT license. A copy of the license can be found in the file
 #endif
 #endif
 
-#ifndef MI_DEFAULT_PHYSICAL_MEMORY_IN_KIB
-#if MI_INTPTR_SIZE < 8
-#define MI_DEFAULT_PHYSICAL_MEMORY_IN_KIB   4*MI_MiB    // 4 GiB
-#else
-#define MI_DEFAULT_PHYSICAL_MEMORY_IN_KIB   32*MI_MiB   // 32 GiB
-#endif
-#endif
-
 static mi_os_mem_config_t mi_os_mem_config = {
   4096,     // page size
   0,        // large page size (usually 2MiB)
   4096,     // allocation granularity
-  MI_DEFAULT_PHYSICAL_MEMORY_IN_KIB,
   MI_DEFAULT_VIRTUAL_ADDRESS_BITS,
   true,     // has overcommit?  (if true we use MAP_NORESERVE on mmap systems)
   false,    // can we partially free allocated blocks? (on mmap systems we can free anywhere in a mapped range, but on Windows we must free the entire span)
@@ -518,7 +509,8 @@ bool _mi_os_decommit(void* addr, size_t size) {
 // but may be used later again. This will release physical memory
 // pages and reduce swapping while keeping the memory committed.
 // We page align to a conservative area inside the range to reset.
-bool _mi_os_reset(void* addr, size_t size) {
+// If `eager`, the memory is released immediately (e.g. `MADV_DONTNEED` instead of `MADV_FREE`).
+bool _mi_os_reset(void* addr, size_t size, bool eager) {
   // page align conservatively within the range
   size_t csize;
   void* start = mi_os_page_align_area_conservative(addr, size, &csize);
@@ -530,7 +522,7 @@ bool _mi_os_reset(void* addr, size_t size) {
   memset(start, 0, csize); // pretend it is eagerly reset
   #endif
 
-  int err = _mi_prim_reset(start, csize);
+  int err = _mi_prim_reset(start, csize, eager);
   if (err != 0) {
     _mi_warning_message("cannot reset OS memory (error: %d (0x%x), address: %p, size: 0x%zx bytes)\n", err, err, start, csize);
   }
@@ -566,7 +558,7 @@ bool _mi_os_purge_ex(void* p, size_t size, bool allow_reset, size_t stat_size)
   }
   else {
     if (allow_reset) {  // this can sometimes be not allowed if the range is not fully committed
-      _mi_os_reset(p, size);
+      _mi_os_reset(p, size, false);
     }
     return false;  // needs no recommit
   }

@@ -608,19 +608,46 @@ void _mi_error_message(int err, const char* fmt, ...) {
 #include <string.h> // strstr
 
 
+// Return the reason to ignore an environment option, or NULL if it can be used.
+static const char* mi_option_env_ignore_reason(mi_option_t option) {
+  #if MI_SECURE_ENV
+  if (option != mi_option_show_stats && option != mi_option_verbose && option != mi_option_show_errors && option != mi_option_allow_thp) {
+    return "secure environment mode";
+  }
+  #else
+  MI_UNUSED(option);
+  #endif
+  if (_mi_prim_is_elevated()) return "an elevated process";
+  return NULL;
+}
+
 static void mi_option_init(mi_option_desc_t* desc) {
   // Read option value from the environment
   char s[64 + 1];
   char buf[64+1];
-  _mi_strlcpy(buf, "arma3_mimalloc_", sizeof(buf)); // Arma 3 CMA: Use "ARMA3_" prefix to avoid affecting other mimalloc instances
+  mi_assert(_mi_strlen(MI_ENV_OPTION_PREFIX) + _mi_strlen(desc->name) < sizeof(buf));  // full name must fit in 64 bytes
+  _mi_strlcpy(buf, MI_ENV_OPTION_PREFIX, sizeof(buf));
   _mi_strlcat(buf, desc->name, sizeof(buf));
   int err = _mi_getenv(buf, s, sizeof(s));
+  bool legacy = false;
   if (err==ENOENT && desc->legacy_name != NULL) {
-    _mi_strlcpy(buf, "arma3_mimalloc_", sizeof(buf)); // Arma 3 CMA: Use "ARMA3_" prefix to avoid affecting other mimalloc instances
+    mi_assert(_mi_strlen(MI_ENV_OPTION_PREFIX) + _mi_strlen(desc->legacy_name) < sizeof(buf));
+    _mi_strlcpy(buf, MI_ENV_OPTION_PREFIX, sizeof(buf));
     _mi_strlcat(buf, desc->legacy_name, sizeof(buf));
     err = _mi_getenv(buf, s, sizeof(s));
-    if (err==0) {
-      _mi_warning_message("environment option \"mimalloc_%s\" is deprecated -- use \"mimalloc_%s\" instead.\n", desc->legacy_name, desc->name);
+    legacy = (err==0);
+  }
+
+  if (err==0) {
+    // don't let the environment weaken secure builds or influence a privileged process
+    const char* const ignore_reason = mi_option_env_ignore_reason(desc->option);
+    if (ignore_reason != NULL) {
+      desc->init = DEFAULTED;  // set first to avoid recursion through _mi_warning_message
+      _mi_warning_message("environment option \"%s\" is ignored in %s\n", buf, ignore_reason);
+      return;
+    }
+    if (legacy) {
+      _mi_warning_message("environment option \"" MI_ENV_OPTION_PREFIX "%s\" is deprecated -- use \"" MI_ENV_OPTION_PREFIX "%s\" instead.\n", desc->legacy_name, desc->name);
     }
   }
 
@@ -667,11 +694,11 @@ static void mi_option_init(mi_option_desc_t* desc) {
           // if the 'mimalloc_verbose' env var has a bogus value we'd never know
           // (since the value defaults to 'off') so in that case briefly enable verbose
           desc->value = 1;
-          _mi_warning_message("environment option mimalloc_%s has an invalid value.\n", desc->name);
+          _mi_warning_message("environment option " MI_ENV_OPTION_PREFIX "%s has an invalid value.\n", desc->name);
           desc->value = 0;
         }
         else {
-          _mi_warning_message("environment option mimalloc_%s has an invalid value.\n", desc->name);
+          _mi_warning_message("environment option " MI_ENV_OPTION_PREFIX "%s has an invalid value.\n", desc->name);
         }
       }
     }

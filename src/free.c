@@ -300,7 +300,7 @@ static void mi_decl_noinline mi_free_block_mt(mi_page_t* page, mi_segment_t* seg
   // first see if the segment was abandoned and if we can reclaim it into our thread
   if (_mi_option_get_fast(mi_option_abandoned_reclaim_on_free) != 0 &&
       #if MI_HUGE_PAGE_ABANDON
-      segment->page_kind != MI_PAGE_HUGE &&
+      segment->kind != MI_SEGMENT_HUGE &&
       #endif
       mi_atomic_load_relaxed(&segment->thread_id) == 0 &&  // segment is abandoned?
       mi_prim_get_default_heap() != (mi_heap_t*)&_mi_heap_empty) // and we did not already exit this thread (without this check, a fresh heap will be initalized (issue #944))
@@ -396,20 +396,20 @@ mi_decl_nodiscard size_t mi_usable_size(const void* p) mi_attr_noexcept {
 // Free variants
 // ------------------------------------------------------
 
-void mi_free_size(void* p, size_t size) mi_attr_noexcept {
+void mi_free_sized(void* p, size_t size) mi_attr_noexcept {
   MI_UNUSED_RELEASE(size);
   #if MI_DEBUG
-  const mi_page_t* const page = mi_validate_ptr_page(p,"mi_free_size");  
+  const mi_page_t* const page = mi_validate_ptr_page(p,"mi_free_sized");  
   const size_t available = _mi_page_usable_size(page,p);
   mi_assert(p == NULL || size <= available || available == 0 /* invalid pointer */ );
   #endif
   mi_free(p);
 }
 
-void mi_free_size_aligned(void* p, size_t size, size_t alignment) mi_attr_noexcept {
+void mi_free_sized_aligned(void* p, size_t size, size_t alignment) mi_attr_noexcept {
   MI_UNUSED_RELEASE(alignment);
   mi_assert(((uintptr_t)p % alignment) == 0);
-  mi_free_size(p,size);
+  mi_free_sized(p,size);
 }
 
 void mi_free_aligned(void* p, size_t alignment) mi_attr_noexcept {
@@ -417,6 +417,10 @@ void mi_free_aligned(void* p, size_t alignment) mi_attr_noexcept {
   mi_assert(((uintptr_t)p % alignment) == 0);
   mi_free(p);
 }
+
+// deprecated
+void mi_free_size(void* p, size_t size) mi_attr_noexcept { mi_free_sized(p, size); }
+void mi_free_size_aligned(void* p, size_t size, size_t alignment) mi_attr_noexcept { mi_free_sized_aligned(p, size, alignment); }
 
 
 // ------------------------------------------------------
